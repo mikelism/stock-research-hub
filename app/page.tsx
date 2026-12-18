@@ -1,12 +1,12 @@
-﻿"use client";
-import { useEffect, useRef, useState } from "react";
+"use client";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   ChartNoAxesColumnIncreasing,
   LayoutGrid,
   Search,
   ChartColumn,
   Info,
-  CalendarDays,
+  SlidersHorizontal,
   ChevronRight,
   ChevronDown,
   Trophy,
@@ -35,8 +35,31 @@ import {
   type Stock,
   type Model,
 } from "./data";
+import { findStock as find } from "./market";
+import {
+  Change,
+  FeedStatus,
+  number,
+  PricePanel,
+  Spark,
+  usePrices,
+} from "./prices";
+import { copy } from "./copy";
+
+function subscribe(callback: () => void) {
+  window.addEventListener("hashchange", callback);
+  window.addEventListener("signal-language", callback);
+  return () => {
+    window.removeEventListener("hashchange", callback);
+    window.removeEventListener("signal-language", callback);
+  };
+}
+function language() {
+  return localStorage.getItem("lang") === "en"
+    ? ("en" as const)
+    : ("nb" as const);
+}
 const consensus = stocks.filter((s) => s.both);
-const find = (id: string) => stocks.find((s) => s.id === id);
 const names = { gemini: "Gemini 4 Neon", astra: "GPT 6.3 Astra" };
 function Brand({ m }: { m: Model }) {
   return (
@@ -70,25 +93,27 @@ function Mark({ s }: { s: Stock }) {
   );
 }
 export default function Home() {
-  const [lang, L] = useState<"nb" | "en">("nb"),
-    [tab, T] = useState(0),
-    [round, R] = useState<Stock["round"]>("cyber"),
-    [q, Q] = useState(""),
-    [research, D] = useState(""),
-    [sector, S] = useState(""),
-    [model, M] = useState(""),
-    [bucket, B] = useState(""),
-    [top, P] = useState(false),
-    [sort, O] = useState("0"),
-    [stock, A] = useState<Stock>();
+  const lang = useSyncExternalStore(subscribe, language, () => "nb" as const);
+  const stock = useSyncExternalStore(
+    subscribe,
+    () => find(location.hash.slice(1)),
+    () => undefined,
+  );
+  const c = copy[lang];
+  const feed = usePrices();
+  const quote = (s: Stock) => feed.prices.find((q) => q.ticker === s.id)!;
+  const [extra, setExtra] = useState(false);
+  const [tab, setTab] = useState(0),
+    [round, setRound] = useState<Stock["round"]>("cyber"),
+    [query, setQuery] = useState(""),
+    [research, setResearch] = useState(""),
+    [sector, setSector] = useState(""),
+    [model, setModel] = useState(""),
+    [bucket, setBucket] = useState(""),
+    [top, setTop] = useState(false),
+    [sort, setSort] = useState("0"),
+    [ascending, setAscending] = useState(false);
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const sync = () => A(find(location.hash.slice(1)));
-    sync();
-    window.addEventListener("hashchange", sync);
-    if (localStorage.getItem("lang") === "en") L("en");
-    return () => window.removeEventListener("hashchange", sync);
-  }, []);
   useEffect(() => {
     document.documentElement.lang = lang;
   }, [lang]);
@@ -98,7 +123,24 @@ export default function Home() {
       ref.current?.scrollTo(0, 0);
     } else ref.current?.close();
   }, [stock]);
-  const t = (nb: string, en: string) => (lang === "nb" ? nb : en);
+  const current = (s: Stock) => {
+    const q = quote(s);
+    return (
+      <span className="price">
+        {q.timestamp ? (
+          "$" + number(q.price, lang)
+        ) : (
+          <>
+            {money(s.price)}
+            <small>{feed.busy ? c.loading : c.fallback}</small>
+          </>
+        )}
+      </span>
+    );
+  };
+  const daily = (s: Stock) => (
+    <Change lang={lang} value={quote(s).changePercent} />
+  );
   const money = (v: string) =>
     v.includes("–")
       ? "≈ $" + v
@@ -107,11 +149,7 @@ export default function Home() {
     <span className="price">
       {money(s.price)}
       {s.estimate && (
-        <TriangleAlert
-          aria-label={t("Kursavvik", "Price discrepancy")}
-          size={14}
-          color="#ba7205"
-        />
+        <TriangleAlert aria-label={c.discrepancy} size={14} color="#ba7205" />
       )}
     </span>
   );
@@ -120,20 +158,17 @@ export default function Home() {
   const sec = (s: Stock) => pair(sectors[+s.sector])[lang];
   const rounds = {
     cyber: pair(sectors[0])[lang],
-    broad: t("Alle sektorer", "All-sector"),
+    broad: c.broad,
   };
   const buckets = {
-    C: t("Etablert leder", "Core Leader"),
-    H: t("Høyt potensial", "High-Upside"),
+    C: c.core,
+    H: c.upside,
   };
-  const both = t("Konsensus", "Consensus"),
-    unique = t("Unikt valg", "Unique pick"),
-    warning = t(
-      "Kun for analyse — ikke finansielle råd",
-      "Research only — not financial advice",
-    ),
-    date = t("17. des. 2026", "Dec 17, 2026"),
-    growthLabel = t("Omsetningsvekst", "Revenue growth");
+  const both = c.consensus,
+    unique = c.unique,
+    warning = c.warning,
+    date = c.date,
+    growthLabel = c.growth;
   const filtered = stocks
     .filter(
       (s) =>
@@ -150,21 +185,31 @@ export default function Home() {
           s.analysis.gemini?.[lang],
           s.moat[lang],
           s.catalysts[lang],
+          s.risks[lang],
+          s.valuation[lang],
         ]
           .join(" ")
           .toLowerCase()
-          .includes(q.trim().toLowerCase()),
+          .includes(query.trim().toLowerCase()),
     )
-    .sort((a, b) =>
-      sort === "1"
-        ? a.id.localeCompare(b.id)
-        : sort === "2"
-          ? sec(a).localeCompare(sec(b), lang)
-          : sort === "0"
-            ? +b.both - +a.both
-            : (parseFloat(a.price) - parseFloat(b.price)) *
-              (sort === "3" ? -1 : 1),
-    );
+    .sort((a, b) => {
+      if (sort === "0") return +b.both - +a.both;
+      if (sort === "1") return a.id.localeCompare(b.id);
+      if (sort === "2") return sec(a).localeCompare(sec(b), lang);
+      const metric = (s: Stock) => {
+        const q = quote(s);
+        return sort === "3"
+          ? q.price
+          : sort === "4"
+            ? q.changePercent
+            : q.delta?.percent;
+      };
+      const first = metric(a),
+        second = metric(b);
+      if (first == null || second == null)
+        return Number(first == null) - Number(second == null);
+      return (second - first) * (ascending ? -1 : 1);
+    });
   const select = (
     label: string,
     value: string,
@@ -193,11 +238,15 @@ export default function Home() {
       <div className="heading">
         <h2>
           <Trophy color="#c38a23" />
-          {t("Topp 3 per modell", "Top 3 by model")}
+          {c.ranked}
         </h2>
         <div className="switch">
           {(["cyber", "broad"] as const).map((r) => (
-            <button key={r} aria-pressed={round === r} onClick={() => R(r)}>
+            <button
+              key={r}
+              aria-pressed={round === r}
+              onClick={() => setRound(r)}
+            >
               {rounds[r]}
             </button>
           ))}
@@ -213,11 +262,12 @@ export default function Home() {
               const s = find(id)!;
               return (
                 <a key={id} href={"#" + id} className="rank">
-                  <b>{i + 1}</b>
+                  <b>0{i + 1}</b>
                   <Mark s={s} />
                   <b>{id}</b>
                   <span className="truncate">{s.name}</span>
-                  {price(s)}
+                  {current(s)}
+                  {daily(s)}
                   <ChevronRight size={16} />
                 </a>
               );
@@ -227,13 +277,10 @@ export default function Home() {
       </div>
     </section>
   );
-  const legend = t(
-    "F = forventet P/E · P/E = siste 12 måneder · A = P/E basert på justert resultatprognose · S = kurs mot forventet omsetning · EV/F = selskapsverdi mot forventet omsetning · EV/S = selskapsverdi mot omsetning · P/S = kurs mot omsetning · 26/27 angir regnskapsår.",
-    "F = forward P/E · P/E = trailing 12 months · A = P/E on guided adjusted earnings · S = price to projected sales · EV/F = enterprise value to forward sales · EV/S = enterprise value to sales · P/S = price to sales · 26/27 denotes fiscal year.",
-  );
+  const legend = c.legend;
   const close = () => {
     history.replaceState(null, "", location.pathname + location.search);
-    A(undefined);
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
   };
   return (
     <>
@@ -249,18 +296,12 @@ export default function Home() {
                 key={i}
                 aria-pressed={tab === i}
                 onClick={() => {
-                  T(i);
+                  setTab(i);
                   window.scrollTo(0, 0);
                 }}
               >
                 <Icon size={16} />
-                {
-                  [
-                    t("Oversikt", "Overview"),
-                    t("Utforsk", "Explorer"),
-                    t("Sammenlign", "Compare"),
-                  ][i]
-                }
+                {[c.overview, c.explorer, c.compare][i]}
               </button>
             ))}
           </nav>
@@ -274,8 +315,8 @@ export default function Home() {
                 key={l}
                 aria-pressed={lang === l}
                 onClick={() => {
-                  L(l);
                   localStorage.setItem("lang", l);
+                  window.dispatchEvent(new Event("signal-language"));
                 }}
               >
                 {l === "nb" ? "NO" : "EN"}
@@ -287,61 +328,39 @@ export default function Home() {
       <main className="wrap">
         <div className="heading title">
           <div>
-            <h1>
-              {
-                [
-                  t("Aksjeanalyse", "Stock research"),
-                  t("Utforsk aksjer", "Stock explorer"),
-                  t("Modellsammenligning", "Model comparison"),
-                ][tab]
-              }
-            </h1>
-            <p>
-              {t(
-                "20 aksjer fra 2 analyserunder med Gemini 4 Neon og GPT 6.3 Astra",
-                "20 stocks across 2 research rounds with Gemini 4 Neon and GPT 6.3 Astra",
-              )}
+            <h1>{[c.research, c.stockExplorer, c.comparison][tab]}</h1>
+            <p className="counts">
+              <b>{stocks.length}</b> {c.stocks} <span />{" "}
+              <b>{consensus.length}</b> {c.picks} <span />{" "}
+              <b>{models.length * Object.keys(ranks).length}</b> {c.lists}
             </p>
           </div>
-          <small>
-            <CalendarDays size={16} />
-            {t("Børsslutt", "Market close")} · {date}
-          </small>
+          <FeedStatus {...feed} lang={lang} />
         </div>
         {tab === 0 && (
           <>
             <section>
               <div className="heading">
                 <h2>
-                  <Layers color="#00896c" />
-                  {t("Felles valg", "Shared picks")} <em>{consensus.length}</em>
+                  <Layers className="accent" />
+                  {c.sharedPicks} <em>{consensus.length}</em>
                 </h2>
-                <small>
-                  {t("Valgt av begge modellene", "Picked by both models")}
-                </small>
+                <small>{c.dayAndTrend}</small>
               </div>
               <div className="cards">
                 {consensus.map((s) => (
                   <a key={s.id} href={"#" + s.id}>
-                    <div className="flex items-center gap-2">
+                    <div className="identity">
                       <Mark s={s} />
                       <b>{s.id}</b>
                     </div>
                     <p className="truncate">{s.name}</p>
-                    {price(s)}
-                    <div className="growth">
-                      {growth(s)} <span>{t("omsetning", "revenue")}</span>
-                    </div>
+                    {current(s)}
+                    {daily(s)}
+                    <Spark values={quote(s).sparkline} />
                   </a>
                 ))}
               </div>
-              <small className="note">
-                <TriangleAlert size={14} color="#ba7205" />
-                {t(
-                  "Kursavvik mellom kildene. Åpne aksjen for detaljer.",
-                  "Sources differ on price. Open the stock for details.",
-                )}
-              </small>
             </section>
             {podium}
           </>
@@ -351,124 +370,158 @@ export default function Home() {
             <div className="heading">
               <h2>
                 <Search />
-                {t("Aksjeutforsker", "Explore stocks")}{" "}
-                <em>{filtered.length}</em>
+                {c.explore} <em>{filtered.length}</em>
               </h2>
               <button
                 onClick={() => {
-                  Q("");
-                  S("");
-                  D("");
-                  B("");
-                  M("");
-                  P(false);
-                  O("0");
+                  setQuery("");
+                  setSector("");
+                  setResearch("");
+                  setBucket("");
+                  setModel("");
+                  setTop(false);
+                  setSort("0");
+                  setAscending(false);
+                  setExtra(false);
                 }}
               >
-                {t("Nullstill filtre", "Reset filters")}
+                {c.reset}
               </button>
             </div>
             <div className="filters">
+              <div className="switch model-filter">
+                {Object.entries({
+                  "": c.all,
+                  both,
+                  gemini: "Gemini",
+                  astra: "Astra",
+                }).map(([k, name]) => (
+                  <button
+                    key={k}
+                    aria-pressed={model === k}
+                    onClick={() => setModel(k)}
+                  >
+                    {name}
+                  </button>
+                ))}
+              </div>
               <label className="search">
                 <Search size={17} />
                 <input
                   type="search"
-                  aria-label={t("Søk", "Search")}
-                  placeholder={t(
-                    "Søk etter aksje, sektor eller nøkkelord",
-                    "Search ticker, sector or keyword",
-                  )}
-                  value={q}
-                  onChange={(e) => Q(e.target.value)}
+                  aria-label={c.search}
+                  placeholder={c.placeholder}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
                 />
               </label>
-              {select(t("Alle runder", "All rounds"), research, D, rounds)}
               {select(
-                t("Sektor", "Sector"),
+                c.sector,
                 sector,
-                S,
+                setSector,
                 Object.fromEntries(sectors.map((v, i) => [i, pair(v)[lang]])),
               )}
-              {select(t("Alle modeller", "All models"), model, M, {
-                both,
-                ...names,
-              })}
-              {select(t("Kategori", "Bucket"), bucket, B, buckets)}
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={top}
-                  onChange={(e) => P(e.target.checked)}
-                />
-                {t("Kun topp 3", "Top 3 only")}
-              </label>
               {select(
-                t("Sorter", "Sort"),
+                c.sort,
                 sort,
-                O,
-                [
-                  t("Konsensus først", "Consensus first"),
-                  "Ticker A–Z",
-                  t("Sektor", "Sector"),
-                  t("Høyeste kurs", "Highest price"),
-                  t("Laveste kurs", "Lowest price"),
-                ].reduce<Record<string, string>>(
-                  (a, v, i) => ({ ...a, [i]: v }),
-                  {},
-                ),
+                setSort,
+                {
+                  "0": c.consensusFirst,
+                  "1": c.sortName,
+                  "2": c.sector,
+                  "3": c.price,
+                  "4": c.changeSort,
+                  "5": c.baseSort,
+                },
                 false,
               )}
+              {Number(sort) >= 3 && (
+                <button
+                  className="control"
+                  onClick={() => setAscending(!ascending)}
+                >
+                  {ascending ? "↑ " + c.lowFirst : "↓ " + c.highFirst}
+                </button>
+              )}
+              <button
+                className="control"
+                aria-expanded={extra}
+                onClick={() => setExtra(!extra)}
+              >
+                <SlidersHorizontal size={15} />
+                {c.filters}
+                {(research || bucket || top) && " •"}
+              </button>
+              {extra && (
+                <div className="advanced">
+                  {select(c.rounds, research, setResearch, rounds)}
+                  {select(c.bucket, bucket, setBucket, buckets)}
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={top}
+                      onChange={(e) => setTop(e.target.checked)}
+                    />
+                    {c.top}
+                  </label>
+                </div>
+              )}
             </div>
-            <article>
+            <article className="tablePanel">
               <div className="row labels">
-                <span>{t("Selskap", "Company")}</span>
-                <span>{t("Sektor", "Sector")}</span>
-                <span>{t("Modell", "Model")}</span>
-                <span>{t("Kategori", "Bucket")}</span>
-                <span>USD</span>
+                <span>{c.company}</span>
+                <span>{c.sector}</span>
+                <span>{c.model}</span>
+                <span>{c.month}</span>
+                <span>{c.price} · USD</span>
+                <span>{c.day}</span>
+                <span>{c.vsBase}</span>
                 <span>{growthLabel}</span>
               </div>
               {filtered.map((s) => (
                 <a className="row" key={s.id} href={"#" + s.id}>
-                  <div className="flex gap-3 items-center">
+                  <div className="identity">
                     <Mark s={s} />
                     <div>
                       <b>{s.id}</b>
                       <p>{s.name}</p>
                     </div>
                   </div>
-                  <span>{sec(s)}</span>
-                  <div>
+                  <div className="sector">
+                    {sec(s)}
+                    <small>{buckets[s.bucket as "C" | "H"]}</small>
+                  </div>
+                  <div className="coverage">
                     {s.both ? (
                       <em>{both}</em>
                     ) : (
                       <Brand m={s.analysis.astra ? "astra" : "gemini"} />
                     )}
                   </div>
-                  <span>{buckets[s.bucket as "C" | "H"]}</span>
-                  {price(s)}
-                  <b className="growth">
-                    {growth(s)}{" "}
-                    <span className="mobile">{t("omsetning", "revenue")}</span>
-                  </b>
+                  <Spark values={quote(s).sparkline} />
+                  {current(s)}
+                  <div className="today">
+                    <small>{c.day}</small>
+                    {daily(s)}
+                  </div>
+                  <div className="delta">
+                    <small>{c.vsBase}</small>
+                    <Change
+                      value={quote(s).delta?.percent}
+                      amount={quote(s).delta?.amount}
+                      lang={lang}
+                    />
+                  </div>
+                  <div className="growth">
+                    <small>{growthLabel}</small>
+                    {growth(s)}
+                  </div>
                   <ChevronRight size={16} />
                 </a>
               ))}
-              {!filtered.length && (
-                <p className="p-6">
-                  {t(
-                    "Ingen treff. Prøv færre filtre.",
-                    "No matches. Try fewer filters.",
-                  )}
-                </p>
-              )}
+              {!filtered.length && <p className="p-6">{c.empty}</p>}
             </article>
-            <p className="mt-3">
-              {t(
-                "Vekst mot samme kvartal året før. SOFI viser justerte nettoinntekter, ALNY produktsalg og RKLB tall før Iridium. ≈ angir anslag.",
-                "Growth versus the same quarter last year. SOFI uses adjusted net revenue, ALNY product sales and RKLB pre-Iridium figures. ≈ indicates estimates.",
-              )}
-            </p>
+            <p className="mt-3">{c.growthNote}</p>
           </section>
         ) : (
           <>
@@ -485,9 +538,7 @@ export default function Home() {
                   })),
                 ].map((group, i) => (
                   <article className="p-5" key={i}>
-                    <h2>
-                      {i ? t("Kategori", "Bucket") : t("Sektor", "Sector")}
-                    </h2>
+                    <h2>{i ? c.bucket : c.sector}</h2>
                     <div className="flex gap-4 my-4">
                       {models.map((m) => (
                         <Brand key={m} m={m} />
@@ -497,7 +548,7 @@ export default function Home() {
                       <div key={label} className="bar">
                         <span>
                           {label} · {list.filter((s) => s.both).length}{" "}
-                          {t("felles", "shared")}
+                          {c.shared}
                         </span>
                         <div>
                           {models.map((m) => {
@@ -517,9 +568,7 @@ export default function Home() {
                     ))}
                     {i === 1 && (
                       <>
-                        <h2 className="mt-8">
-                          {t("Felles toppvalg", "Top 3 overlap")}
-                        </h2>
+                        <h2 className="mt-8">{c.overlap}</h2>
                         {(["cyber", "broad"] as const).map((r) => {
                           const shared = ranks[r].astra.filter((id) =>
                             ranks[r].gemini.includes(id),
@@ -539,7 +588,7 @@ export default function Home() {
             </section>
             {podium}
             <section>
-              <h2>{t("Verdsettelse", "Valuation")}</h2>
+              <h2>{c.valuation}</h2>
               <p className="my-4">{legend}</p>
               <article>
                 <div className="compare">
@@ -560,17 +609,13 @@ export default function Home() {
           </>
         )}
         <footer>
-          <p className="mb-2">
-            {t(
-              "Tall og vurderinger er hentet fra fire modellrapporter og er ikke kontrollert på nytt. Intervaller sorteres etter laveste kurs.",
-              "Figures and opinions come from four model reports and have not been independently verified. Ranges sort by their lower bound.",
-            )}
-          </p>
+          <p className="mb-2">{c.researchNote}</p>
           {warning} · {date} · USD
         </footer>
       </main>
       <dialog
         ref={ref}
+        aria-label={stock?.name}
         onCancel={close}
         onClick={(e) => {
           if (e.target === e.currentTarget) close();
@@ -578,11 +623,7 @@ export default function Home() {
       >
         {stock && (
           <div className="detail">
-            <button
-              className="float-right"
-              aria-label={t("Lukk", "Close")}
-              onClick={close}
-            >
+            <button className="close" aria-label={c.dismiss} onClick={close}>
               <X />
             </button>
             <h2>
@@ -594,20 +635,18 @@ export default function Home() {
               {sec(stock)} · {buckets[stock.bucket as "C" | "H"]} ·{" "}
               {stock.both ? both : unique}
             </p>
+            <PricePanel key={stock.id} quote={quote(stock)} lang={lang} />
             <div className="stats">
               <div>
                 {price(stock)}
                 <p>
-                  {stock.price.includes("–")
-                    ? t("Anslag fra Gemini", "Gemini estimate")
-                    : t("Sluttkurs", "Close")}{" "}
-                  · {date}
+                  {stock.price.includes("–") ? c.estimate : c.closing} · {date}
                 </p>
               </div>
               <div>
                 <b className="growth">{growth(stock)}</b>
                 <p>
-                  {growthLabel} · {t("kvartal mot året før", "quarter YoY")}
+                  {growthLabel} · {c.quarter}
                 </p>
               </div>
             </div>
@@ -615,9 +654,9 @@ export default function Home() {
               {
                 (
                   {
-                    SOFI: t("Justerte nettoinntekter", "Adjusted net revenue"),
-                    ALNY: t("Netto produktsalg", "Net product sales"),
-                    RKLB: t("Før Iridium", "Pre-Iridium"),
+                    SOFI: c.netRevenue,
+                    ALNY: c.sales,
+                    RKLB: c.preIridium,
                     TSM: "USD",
                     MELI: "USD",
                   } as Record<string, string>
@@ -626,8 +665,8 @@ export default function Home() {
             </p>
             {stock.estimate && (
               <aside>
-                {t("Kursavvik", "Price discrepancy")} · Astra (Finnhub){" "}
-                {money(stock.price)} · Gemini ≈ ${stock.estimate}
+                {c.discrepancy} · Astra (Finnhub) {money(stock.price)} · Gemini
+                ≈ ${stock.estimate}
               </aside>
             )}
             <div
@@ -641,16 +680,11 @@ export default function Home() {
                       <p className="my-3">{stock.analysis[m][lang]}</p>
                       <b>{stock.multiple[m]}</b>
                       <p>
-                        {t("Markedsverdi", "Market cap")} ·{" "}
-                        {stock.cap[m] || t("Ikke oppgitt", "Not reported")}
+                        {c.cap} · {stock.cap[m] || c.unreported}
                       </p>
                       {m === "astra" && stock.ttm && (
                         <p>
-                          {t(
-                            "Vekst siste 12 md. i omsetning / resultat per aksje (%)",
-                            "TTM revenue / EPS growth (%)",
-                          )}{" "}
-                          · {stock.ttm}
+                          {c.ttm} · {stock.ttm}
                         </p>
                       )}
                       <a
@@ -662,26 +696,14 @@ export default function Home() {
                           threads[stock.round][m]
                         }
                       >
-                        {t("Les analysen", "Read report")} ↗
+                        {c.read} ↗
                       </a>
                     </article>
                   ),
               )}
             </div>
-            {stock.id === "S" && (
-              <p>
-                {t(
-                  "Gemini nevner en markedsverdi på ca. 11 mrd. USD som en sidekommentar.",
-                  "Gemini mentions an approximate $11B cap in passing.",
-                )}
-              </p>
-            )}
-            {[
-              t("Konkurransefortrinn", "Moat"),
-              t("Vekstdrivere 2026–2027", "2026–2027 catalysts"),
-              t("Verdsettelse", "Valuation"),
-              t("Risiko", "Risks"),
-            ].map((v, i) => (
+            {stock.id === "S" && <p>{c.sentinel}</p>}
+            {[c.moat, c.catalysts, c.valuation, c.risks].map((v, i) => (
               <div className="my-4" key={v}>
                 <b>{v}</b>
                 <p>
@@ -694,16 +716,12 @@ export default function Home() {
               </div>
             ))}
             <small>
-              {legend} USD · B = {t("milliarder", "billion")} · T ={" "}
-              {t("billioner", "trillion")}
+              {legend} USD · B = {c.billion} · T = {c.trillion}
             </small>
             <p className="mt-4">
-              {t("Kurskilde", "Price source")} ·{" "}
+              {c.baseSource} ·{" "}
               {stock.price.includes("–")
-                ? t(
-                    "Gemini oppga bare et intervall og ingen direkte kildelenke.",
-                    "Gemini supplied only a range and no direct source link.",
-                  )
+                ? c.rangeNote
                 : stock.round === "cyber"
                   ? "Astra · Finnhub"
                   : [
@@ -764,7 +782,7 @@ export default function Home() {
                 rel="noreferrer"
                 href="https://www.globenewswire.com/news-release/2026/12/17/3423577/0/en/rocket-lab-completes-iridium-acquisition-creating-an-end-to-end-space-company-that-builds-launches-and-operates-satellite-constellations.html"
               >
-                {t("Oppkjøpsmelding", "Acquisition announcement")} ↗
+                {c.acquisition} ↗
               </a>
             )}
             {stock.round === "cyber" && stock.analysis.astra && (
